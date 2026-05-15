@@ -5,200 +5,339 @@ from services.session_manager import SessionManager
 
 DB_PATH = "database/otakuzone.db"
 
+
 def get_favorite_anime(user_id):
-    """Get favorite anime with episode count from episodes table"""
+    """Get favorite anime with MAL links and episode count"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+
     cursor.execute("""
         SELECT 
-            a.id, 
-            a.title, 
-            a.genre, 
-            a.category, 
+            a.id,
+            a.title,
+            a.genre,
+            a.category,
             a.image_path,
-            (SELECT COUNT(*) FROM episodes WHERE anime_id = a.id) as episode_count
+            a.mal_id,
+            a.streaming_url,
+            (
+                SELECT COUNT(*)
+                FROM episodes e
+                WHERE e.anime_id = a.id
+            ) as episode_count
         FROM anime a
         JOIN favorites f ON a.id = f.anime_id
         WHERE f.user_id = ?
+        ORDER BY a.title
     """, (user_id,))
+
     data = cursor.fetchall()
     conn.close()
     return data
 
+
 def main(page: ft.Page):
-    page.title = "OtakuZone - My Favorites"
+    page.title = "OtakuZone - Favorites"
+    page.bgcolor = "#0f0f0f"
     page.scroll = "auto"
+
     page.window_width = 400
     page.window_height = 700
     page.window_resizable = False
 
     session = SessionManager(page)
+
     if not session.is_logged_in():
-        page.go("/login")
+        page.go("/")
         return
-    
+
     user_id = session.get_user_id()
 
-    def back_to_home(e):
+    favorites = get_favorite_anime(user_id)
+
+    # =========================================================
+    # NAVIGATION
+    # =========================================================
+
+    def go_back(e):
         page.go("/home")
 
-    def show_detail(anime):
-        page.go(f"/detail/{anime[0]}")
+    def open_detail(anime_id):
+        page.go(f"/detail/{anime_id}")
 
-    header = ft.Column(
-        [
-            ft.Row(
-                [
-                    ft.IconButton(icon=ft.Icons.ARROW_BACK, on_click=back_to_home),
-                    ft.Text("My Favorites", size=22, weight="bold", color="white"),
-                ],
-                alignment="start",
-            ),
-            ft.Divider(color="#E50914", height=1),
-        ],
-        spacing=10,
-        width=400,
+    # =========================================================
+    # HEADER
+    # =========================================================
+
+    header = ft.Container(
+        content=ft.Row(
+            [
+                ft.IconButton(
+                    icon=ft.Icons.ARROW_BACK,
+                    icon_color="white",
+                    on_click=go_back,
+                ),
+
+                ft.Text(
+                    "My Favorites",
+                    size=22,
+                    weight="bold",
+                    color="white",
+                ),
+            ],
+            alignment="start",
+            vertical_alignment="center",
+        ),
+        padding=ft.padding.symmetric(horizontal=10, vertical=10),
     )
 
-    favorites = get_favorite_anime(user_id)
+    # =========================================================
+    # EMPTY STATE
+    # =========================================================
 
     if not favorites:
         page.add(
             header,
+
             ft.Container(
-                ft.Text("No favorites yet!", size=16, italic=True, color="white"),
-                padding=20,
+                content=ft.Column(
+                    [
+                        ft.Icon(
+                            ft.Icons.FAVORITE_BORDER,
+                            size=80,
+                            color="#444",
+                        ),
+
+                        ft.Text(
+                            "No favorite anime yet",
+                            size=18,
+                            color="white",
+                            weight="bold",
+                        ),
+
+                        ft.Text(
+                            "Browse anime and add them to favorites.",
+                            size=13,
+                            color="#aaaaaa",
+                            text_align="center",
+                        ),
+                    ],
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=10,
+                ),
                 alignment=ft.alignment.center,
+                padding=50,
             )
         )
         return
 
+    # =========================================================
+    # FAVORITES LIST
+    # =========================================================
+
     anime_items = ft.Column(
-        alignment="center",
-        horizontal_alignment="center",
-        spacing=10,
+        spacing=12,
         width=400,
-        scroll="auto"
     )
 
     for anime in favorites:
-        # Updated tuple unpacking (no episodes column, episode_count is last)
-        anime_id, title, genre, category, img_path, episode_count = anime
-        
-        # Create image with actual anime image or red placeholder
-        if img_path and os.path.exists(img_path):
+        (
+            anime_id,
+            title,
+            genre,
+            category,
+            image_path,
+            mal_id,
+            streaming_url,
+            episode_count
+        ) = anime
+
+        # =====================================================
+        # IMAGE
+        # =====================================================
+
+        if image_path and os.path.exists(image_path):
             anime_image = ft.Container(
                 content=ft.Image(
-                    src=img_path,
-                    width=80,
-                    height=110,
-                    fit="cover",
+                    src=image_path,
+                    width=90,
+                    height=125,
+                    fit=ft.ImageFit.COVER,
                 ),
-                width=80,
-                height=110,
-                border_radius=8,
+                width=90,
+                height=125,
+                border_radius=10,
                 clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
-                margin=ft.margin.only(right=10),
             )
+
         else:
             anime_image = ft.Container(
-                width=80,
-                height=110,
-                bgcolor="red",
-                border_radius=8,
-                margin=ft.margin.only(right=10),
+                width=90,
+                height=125,
+                bgcolor="#1f1f1f",
+                border_radius=10,
+                alignment=ft.alignment.center,
+                content=ft.Icon(
+                    ft.Icons.IMAGE,
+                    color="#666",
+                    size=40,
+                ),
             )
-        
-        # Genre/category chips - ONLY FIRST 2 + "+N more"
-        genre_list = [g.strip() for g in genre.split(",") if g.strip()]
+
+        # =====================================================
+        # GENRE CHIPS
+        # =====================================================
+
+        genres = [g.strip() for g in genre.split(",") if g.strip()]
+
         if category:
-            genre_list.append(category)
-        
-        # Take only first 2 genres
-        display_genres = genre_list[:2]
-        remaining_count = len(genre_list) - 2
-        
-        genre_chips = [
-            ft.Container(
-                ft.Text(g, color="white", size=10, text_align="center"),
-                bgcolor="#18191A",
-                border=ft.border.all(1, "white"),
-                border_radius=4,
-                padding=ft.padding.symmetric(horizontal=6, vertical=2),
-                margin=ft.margin.only(right=4, bottom=4),
-            )
-            for g in display_genres
-        ]
-        
-        # Add "+N more" chip if there are more than 2 genres
-        if remaining_count > 0:
+            genres.append(category)
+
+        display_genres = genres[:3]
+
+        genre_chips = []
+
+        for g in display_genres:
             genre_chips.append(
                 ft.Container(
-                    ft.Text(f"+{remaining_count} more", color="#b3b3b3", size=9, text_align="center"),
-                    bgcolor="#18191A",
-                    border=ft.border.all(1, "#b3b3b3"),
-                    border_radius=4,
-                    padding=ft.padding.symmetric(horizontal=5, vertical=2),
-                    margin=ft.margin.only(right=4, bottom=4),
+                    content=ft.Text(
+                        g,
+                        size=9,
+                        color="white",
+                    ),
+                    bgcolor="#222",
+                    border_radius=20,
+                    padding=ft.padding.symmetric(
+                        horizontal=8,
+                        vertical=4,
+                    ),
                 )
             )
 
+        # =====================================================
+        # SOURCE LABELS
+        # =====================================================
+
+        source_labels = []
+
+        if mal_id:
+            source_labels.append(
+                ft.Container(
+                    content=ft.Text(
+                        "MAL API",
+                        size=9,
+                        color="white",
+                        weight="bold",
+                    ),
+                    bgcolor="#2e51a2",
+                    border_radius=20,
+                    padding=ft.padding.symmetric(
+                        horizontal=8,
+                        vertical=4,
+                    ),
+                )
+            )
+
+        if streaming_url:
+            source_labels.append(
+                ft.Container(
+                    content=ft.Text(
+                        "Streaming",
+                        size=9,
+                        color="white",
+                        weight="bold",
+                    ),
+                    bgcolor="#E50914",
+                    border_radius=20,
+                    padding=ft.padding.symmetric(
+                        horizontal=8,
+                        vertical=4,
+                    ),
+                )
+            )
+
+        # =====================================================
+        # CARD
+        # =====================================================
+
         card = ft.GestureDetector(
+            mouse_cursor=ft.MouseCursor.CLICK,
+
+            on_tap=lambda e, aid=anime_id: open_detail(aid),
+
             content=ft.Container(
-                ft.Row(
+                content=ft.Row(
                     [
                         anime_image,
+
+                        ft.Container(width=12),
+
                         ft.Column(
                             [
                                 ft.Text(
-                                    title, 
-                                    size=14, 
-                                    weight="bold", 
-                                    color="white", 
-                                    max_lines=1,
+                                    title,
+                                    size=15,
+                                    weight="bold",
+                                    color="white",
+                                    max_lines=2,
                                     overflow=ft.TextOverflow.ELLIPSIS,
-                                    width=270,
+                                    width=240,
                                 ),
+
                                 ft.Text(
-                                    f"{episode_count} episodes in total",  # Use episode_count
-                                    size=11, 
-                                    color="#b3b3b3",
-                                    width=270,
+                                    f"{episode_count} Episodes",
+                                    size=11,
+                                    color="#bbbbbb",
                                 ),
+
                                 ft.Row(
-                                    genre_chips, 
-                                    wrap=True, 
-                                    spacing=0,
-                                    width=270,
+                                    genre_chips,
+                                    wrap=True,
+                                    spacing=6,
+                                    run_spacing=6,
+                                ),
+
+                                ft.Row(
+                                    source_labels,
+                                    wrap=True,
+                                    spacing=6,
                                 ),
                             ],
-                            alignment="start",
-                            spacing=6,
+                            spacing=8,
                             expand=True,
+                            alignment=ft.MainAxisAlignment.START,
                         ),
                     ],
                     alignment="start",
                     vertical_alignment="start",
-                    spacing=0,
                 ),
-                padding=10,
-                border_radius=8,
+
                 bgcolor="#18191A",
-                margin=ft.margin.only(bottom=10),
-                width=380,
-            ),
-            on_tap=lambda e, a=anime: show_detail(a),
-            mouse_cursor="click",
+                border_radius=12,
+                padding=12,
+            )
         )
+
         anime_items.controls.append(card)
 
-    page.add(
-        header,
-        ft.Container(
-            anime_items,
-            padding=ft.padding.only(top=10),
-        )
+    # =========================================================
+    # PAGE LAYOUT
+    # =========================================================
+
+    layout = ft.Column(
+        [
+            header,
+
+            ft.Container(
+                content=anime_items,
+                padding=ft.padding.symmetric(horizontal=10),
+            ),
+        ],
+        spacing=10,
     )
+
+    page.add(layout)
+
 
 if __name__ == "__main__":
     ft.app(target=main)
